@@ -112,6 +112,7 @@ RUN cp snid /usr/local/bin/
 
 COPY run_snid.py /home/sniduser/snid-5.0/
 RUN git clone https://github.com/cjduffy/pysnid.git && cd pysnid && pip install .
+RUN pip install --upgrade pip
 RUN pip install numpy pandas tables specutils typing astropy "fastapi[standard]"
 COPY entrypoint.sh /entrypoint.sh 
 RUN chmod +x /entrypoint.sh
