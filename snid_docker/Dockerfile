@@ -20,6 +20,7 @@ RUN apt-get update && \
 	git \
 	python3 \
 	python3-pip \
+	pgplot5 \
     sudo \
     && rm -rf /var/lib/apt/lists/*
 
@@ -44,21 +45,21 @@ RUN echo 'sniduser ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/sniduser && \
 RUN ln -s /usr/bin/gfortran /usr/local/bin/g77
 
 # Build PGPLOT
-RUN mkdir /tmp/build \
-    && cd /tmp/build \
-	&& git clone https://aur.archlinux.org/pgplot.git
-    && cd pgplot \
+#RUN mkdir /tmp/build \
+#    && cd /tmp/build \
+#	&& git clone https://aur.archlinux.org/pgplot.git \
+#    && cd pgplot \
     # Uncomment XWDRIV in drivers.list using a different delimiter
-    && sed -i 's|^! XWDRIV 1 /XWINDOW|XWDRIV 1 /XWINDOW|' drivers.list \
+#    && sed -i 's|^! XWDRIV 1 /XWINDOW|XWDRIV 1 /XWINDOW|' drivers.list \
     # Run makemake with appropriate system and compiler
-    && ./makemake . linux g77_gcc \
+#    && ./makemake . linux g77_gcc \
     # Build PGPLOT and CPGPLOT
-    && make \
-    && make cpg \
+#    && make \
+#    && make cpg \
     # Install PGPLOT to /usr/local/pgplot
-    && cp -r /tmp/build/pgplot /usr/local/pgplot \
+#    && cp -r /tmp/build/pgplot /usr/local/pgplot \
     # Clean up build directory
-    && rm -rf /tmp/build
+#    && rm -rf /tmp/build
 
 # Ensure /usr/local/pgplot is in the library path
 RUN echo "/usr/local/pgplot" > /etc/ld.so.conf.d/pgplot.conf && ldconfig
