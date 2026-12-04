@@ -46,8 +46,7 @@ RUN ln -s /usr/bin/gfortran /usr/local/bin/g77
 # Build PGPLOT
 RUN mkdir /tmp/build \
     && cd /tmp/build \
-    && wget ftp://ftp.astro.caltech.edu/pub/pgplot/pgplot5.2.tar.gz \
-    && tar xvfz pgplot5.2.tar.gz \
+	&& git clone https://aur.archlinux.org/pgplot.git
     && cd pgplot \
     # Uncomment XWDRIV in drivers.list using a different delimiter
     && sed -i 's|^! XWDRIV 1 /XWINDOW|XWDRIV 1 /XWINDOW|' drivers.list \
