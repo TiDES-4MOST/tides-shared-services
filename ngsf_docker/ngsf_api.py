@@ -38,7 +38,7 @@ async def startup_event():
     try:
         logger.info("Running startup proceedures for NGSF...")
 
-        cmd = "python run_ngsf.py sn2003jo.dat -z 1 --how_many_plots 0"
+        cmd = "python run_ngsf sn2003jo.dat -z 1 --how_many_plots 0"
         result = os.system(cmd)
         if result != 0:
             ngsf_startup_complete = False
