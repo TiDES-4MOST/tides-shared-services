@@ -132,7 +132,7 @@ async def _run_ngsf_task(params: Params):
     np.savetxt(f"{move_path}spectrum.ascii",
                to_dat, fmt=['%.2f', '%.4e'])
 
-    os.system(f"python run_ngsf.py /spectrum.ascii -z {params['z']} \
+    os.system(f"python NGSF/run_ngsf.py /spectrum.ascii -z {params['z']} \
             --z_range_begin {params['z_min']} --z_range_end {params['z_max']} \
             --z_int {params['z_int']} -r {params['resolution']} \
             --lower_lam {params['lower_lam']}  --upper_lam {params['upper_lam']} \
