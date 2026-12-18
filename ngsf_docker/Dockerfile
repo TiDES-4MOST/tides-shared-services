@@ -8,7 +8,7 @@ RUN git clone --depth 1 --branch speedup-redshift-fit \
 	https://github.com/TiDES-4MOST/NGSF.git \
 && cd NGSF \
 && pip install . \
-&& chomd +x run_ngsf.py
+&& chmod +x run_ngsf.py
 
 COPY . .
 
