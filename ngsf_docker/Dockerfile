@@ -4,8 +4,10 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip
 RUN pip install --no-cache-dir -r requirements.txt 
 
-RUN git clone https://github.com/TiDES-4MOST/NGSF.git && cd NGSF\
-&& git checkout speedup-redshift-fit && pip install .
+RUN git clone --depth 1 --branch speedup-redshift-fit \
+	https://github.com/TiDES-4MOST/NGSF.git \
+&& cd NGSF \
+&& pip install .
 
 COPY . .
 
