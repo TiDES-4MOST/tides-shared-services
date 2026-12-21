@@ -143,6 +143,10 @@ async def _run_ngsf_task(params: Params):
             --Alam_interval {params['alam_interval']} --how_many_plots 0 -s ./tmp_save/")
 
     df = pd.read_csv('./tmp_save/spectrum.csv')
+
+    df = df.replace([np.inf, -np.inf], np.nan)
+    df = df.astype(object).where(pd.notna(df), None)
+
     shutil.move("./tmp_save/spectrum.csv", f"{params['output_dir']}/spectrum.csv")
 
     return {"success": True, "data": {"file_path": f"{params['output_dir']}/spectrum.csv",
