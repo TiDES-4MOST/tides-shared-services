@@ -160,26 +160,33 @@ class NGSFQueue:
                 job["job_id"],
                 job["params"],
             )
-
+    
             job["status"] = "completed"
             job["message"] = "NGSF fitting completed successfully."
             job["result"] = result
-
+            job["error"] = None
+    
+            # Update the existing running file first.
+            self._write_json(path, job)
+    
+            # Then move it into the completed directory.
             destination = self.completed_dir / path.name
-            self._write_json(destination, job)
             os.replace(path, destination)
-
+    
             logger.info("Job %s completed", job["job_id"])
-
+    
         except Exception as exc:
             logger.exception("Job %s failed", job["job_id"])
-
+    
             job["status"] = "failed"
             job["message"] = "NGSF fitting failed."
             job["error"] = str(exc)
-
+    
+            # Update the existing running file first.
+            self._write_json(path, job)
+    
+            # Then move it into the failed directory.
             destination = self.failed_dir / path.name
-            self._write_json(destination, job)
             os.replace(path, destination)
 
     async def _worker_loop(self):
