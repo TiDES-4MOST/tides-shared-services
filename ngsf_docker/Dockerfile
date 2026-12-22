@@ -12,4 +12,4 @@ RUN git clone --depth 1 --branch speedup-redshift-fit \
 
 COPY . .
 
-CMD ["uvicorn", "ngsf_api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1" ,"--log-level", "debug"]
+CMD ["uvicorn", "ngsf_api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4" ,"--log-level", "debug"]

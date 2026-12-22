@@ -1,19 +1,36 @@
-from fastapi import FastAPI
+
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from pathlib import Path
 from astropy.table import Table
+from filelock import FileLock
+
+import asyncio
 import logging
 import pandas as pd
 import numpy as np
 import shutil
+import sys
 import os
-import asyncio
-import hashlib
+
+from queue_manager import NGSFQueue
+
 
 logger = logging.getLogger("startup")
 
+BASE_DIR = Path("/ngsf_api_runs").resolve()
+NGSF_SCRIPT = (Path.cwd() / "NGSF" / "run_ngsf.py").resolve()
+
+STARTUP_LOCK = BASE_DIR / "startup.lock"
+STARTUP_MARKER = BASE_DIR / "startup.ready"
+
+app = FastAPI()
+ngsf_startup_complete = False
+
+
 class Params(BaseModel):
-    spectrum: str | None = 'sn2003jo.dat'
+    spectrum: str | None = "sn2003jo.dat"
     z: float | None = 0.0
     z_min: float | None = 0.0
     z_max: float | None = 0.1
@@ -30,124 +47,263 @@ class Params(BaseModel):
     alam_interval: float | None = 0.2
     output_dir: str
 
-app = FastAPI()
+
+def validate_output_directory(output_dir):
+    output_path = Path(output_dir).resolve()
+
+    try:
+        output_path.relative_to(BASE_DIR)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Output directory must be inside /ngsf_api_runs"
+        )
+
+    return output_path
+
+
+async def execute_ngsf_job(job_id, params):
+    """
+    Executes one NGSF fit in an isolated workspace.
+
+    params is a dictionary supplied by queue.submit().
+    """
+
+    job_dir = BASE_DIR / "workspaces" / job_id
+    input_dir = job_dir / "input"
+    results_dir = job_dir / "results"
+
+    input_dir.mkdir(parents=True, exist_ok=True)
+    results_dir.mkdir(parents=True, exist_ok=True)
+
+    # Convert masks to the integer values expected by NGSF.
+    mask_galaxy = int(bool(params["mask_galaxy"]))
+    mask_telluric = int(bool(params["mask_telluric"]))
+
+    # Read the submitted spectrum.
+    spectrum_path = Path(params["spectrum"]).resolve()
+
+    if not spectrum_path.is_file():
+        raise FileNotFoundError(
+            f"Input spectrum not found: {spectrum_path}"
+        )
+
+    try:
+        hdult = Table.read(str(spectrum_path), format="fits")
+    except Exception:
+        hdult = Table.read(str(spectrum_path), format="ascii")
+
+    try:
+        wl = hdult["WAVE"][0]
+    except (KeyError, IndexError):
+        wl = hdult["Wavelength"]
+
+    try:
+        fl = hdult["FLUX"][0]
+    except (KeyError, IndexError):
+        fl = hdult["Flux"]
+
+    wl = np.asarray(wl, dtype=float)
+    fl = np.asarray(fl, dtype=float)
+
+    if wl.shape != fl.shape or len(wl) == 0:
+        raise ValueError("Invalid wavelength or flux arrays.")
+
+    if not np.all(np.isfinite(wl)) or not np.all(np.isfinite(fl)):
+        raise ValueError("Spectrum contains non-finite values.")
+
+    ascii_path = input_dir / "spectrum.ascii"
+
+    np.savetxt(
+        str(ascii_path),
+        np.column_stack([wl, fl]),
+        fmt=["%.2f", "%.4e"]
+    )
+
+    # Build the NGSF command without shell interpolation.
+    command = [
+        sys.executable,
+        str(NGSF_SCRIPT),
+        str(ascii_path),
+        "-z", str(params["z"]),
+        "--z_range_begin", str(params["z_min"]),
+        "--z_range_end", str(params["z_max"]),
+        "--z_int", str(params["z_int"]),
+        "-r", str(params["resolution"]),
+        "--lower_lam", str(params["lower_lam"]),
+        "--upper_lam", str(params["upper_lam"]),
+        "--mask_galaxy", str(mask_galaxy),
+        "--mask_telluric", str(mask_telluric),
+        "--epoch_high", str(params["epoch_high"]),
+        "--epoch_low", str(params["epoch_low"]),
+        "--Alam_high", str(params["alam_high"]),
+        "--Alam_low", str(params["alam_low"]),
+        "--Alam_interval", str(params["alam_interval"]),
+        "--how_many_plots", "0",
+        "-s", str(results_dir) + os.sep,
+    ]
+
+    logger.info("Starting NGSF job %s", job_id)
+
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+    stdout, stderr = await process.communicate()
+
+    stdout_text = stdout.decode(errors="replace")
+    stderr_text = stderr.decode(errors="replace")
+
+    if process.returncode != 0:
+        raise RuntimeError(
+            f"NGSF exited with code {process.returncode}.\n"
+            f"{stderr_text[-5000:]}"
+        )
+
+    csv_path = results_dir / "spectrum.csv"
+
+    if not csv_path.is_file():
+        raise FileNotFoundError(
+            f"NGSF did not produce the expected file: {csv_path}"
+        )
+
+    # Load and sanitise the JSON table.
+    df = pd.read_csv(csv_path)
+    df = df.replace([np.inf, -np.inf], np.nan)
+    df = df.astype(object).where(pd.notna(df), None)
+
+    # Save to the submitted user's output directory.
+    output_dir = validate_output_directory(params["output_dir"])
+
+    job_output_dir = output_dir / job_id
+    job_output_dir.mkdir(parents=True, exist_ok=True)
+
+    final_csv = job_output_dir / "spectrum.csv"
+    shutil.copy2(csv_path, final_csv)
+
+    logger.info("NGSF job %s completed", job_id)
+
+    return {
+        "file_path": str(final_csv),
+        "table": df.to_dict(orient="records")[:10],
+        "stdout": stdout_text[-10000:],
+        "stderr": stderr_text[-10000:],
+    }
+
+
+# IMPORTANT: initialise the queue after execute_ngsf_job is defined.
+queue = NGSFQueue(
+    base_dir=BASE_DIR,
+    handler=execute_ngsf_job,
+    concurrency=2,
+    poll_interval=2,
+)
+
 
 @app.on_event("startup")
 async def startup_event():
     global ngsf_startup_complete
-    try:
-        logger.info("Running startup proceedures for NGSF...")
 
-        cmd = "python NGSF/run_ngsf.py sn2003jo.dat -z 1 --how_many_plots 0"
-        result = os.system(cmd)
-        if result != 0:
-            ngsf_startup_complete = False
-            os.remove('sn2003jo.csv')
-            os.remove('sn2003jo_binned.txt')
-            raise RuntimeError("Setup Failed!!")
+    BASE_DIR.mkdir(parents=True, exist_ok=True)
+
+    try:
+        logger.info("Checking NGSF startup...")
+
+        # Only one Uvicorn worker performs the startup test.
+        with FileLock(str(STARTUP_LOCK)):
+            if not STARTUP_MARKER.exists():
+
+                if not NGSF_SCRIPT.is_file():
+                    raise FileNotFoundError(
+                        f"NGSF script not found: {NGSF_SCRIPT}"
+                    )
+
+                process = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    str(NGSF_SCRIPT),
+                    "sn2003jo.dat",
+                    "-z", "1",
+                    "--how_many_plots", "0",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+
+                stdout, stderr = await process.communicate()
+
+                if process.returncode != 0:
+                    raise RuntimeError(
+                        stderr.decode(errors="replace")[-5000:]
+                    )
+
+                STARTUP_MARKER.write_text("ready")
 
         ngsf_startup_complete = True
-        logger.info("Setup Complete!")
-    except Exception as e:
+        logger.info("NGSF startup complete.")
+
+    except Exception:
         ngsf_startup_complete = False
-        logger.error(f"Startup failed: {e}")
+        logger.exception("NGSF startup failed.")
         raise
+
+    await queue.start()
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    await queue.stop()
+
 
 @app.get("/health")
 async def health():
     if not ngsf_startup_complete:
         return JSONResponse(
-                status_code=503,
-                content={
-                    "status": "starting",
-                    "Config Downloaded": ngsf_startup_complete
-                    }
-                )
-        return {
-                "status": "ok",
-                "Config Downloaded": ngsf_startup_complete,
-                }
+            status_code=503,
+            content={
+                "status": "unavailable",
+                "ngsf_ready": False,
+            }
+        )
 
-_running_requests = {}
-_running_lock = asyncio.Lock()
+    return {
+        "status": "ok",
+        "ngsf_ready": True,
+    }
 
-def _hash_params(params: dict):
-    key_str = f"{params['z']}-{params['z_min']}-{params['z_max']}-{params['z_int']}\
-            -{params['spectrum']}"
-    return hashlib.md5(key_str.encode()).hexdigest()
 
-@app.post("/ngsf_params/")
+@app.post("/ngsf_params/", status_code=202)
 async def run_ngsf(params: Params):
 
-    key = _hash_params(params.dict())
+    if not ngsf_startup_complete:
+        raise HTTPException(
+            status_code=503,
+            detail="NGSF startup has not completed."
+        )
 
-    async with _running_lock:
-        if key in _running_requests:
-            return await _running_requests[key]
+    validate_output_directory(params.output_dir)
 
-        task = asyncio.create_task(_run_ngsf_task(params))
-        _running_requests[key] = task
+    job = queue.submit(params.dict())
 
-    try:
-        result = await task
-        return result
-    finally:
-        _running_requests.pop(key, None)
+    return {
+        "success": True,
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "status_url": f"/ngsf_params/{job['job_id']}",
+        "message": job["message"],
+    }
 
-async def _run_ngsf_task(params: Params):
-    params = params.dict()
-    print(params)
 
-    if not os.path.abspath(params['output_dir']).startswith('/ngsf_api_runs'):
-        raise ValueError('Invalid output directory')
+@app.get("/ngsf_params/{job_id}")
+async def get_ngsf_status(job_id: str):
 
-    if not params['mask_galaxy']:
-        params['mask_galaxy'] = 0
-    else:
-        params['mask_galaxy'] = 1
+    job = queue.get_job(job_id)
 
-    if not params['mask_telluric']:
-        params['mask_telluric'] = 0
-    else:
-        params['mask_telluric'] = 1
+    if job is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Job not found."
+        )
 
-    if os.path.exists('./tmp_save') is False:
-        os.mkdir('./tmp_save/')
+    return job
 
-    move_path='/'
-    try:
-        hdult = Table.read(params['spectrum'], format='fits')
-    except OSError:
-        hdult = Table.read(params['spectrum'], format='ascii')
-    try:
-        wl = hdult['WAVE'][0]
-    except KeyError:
-        wl=hdult['Wavelength']
-    try:
-        fl = hdult['FLUX'][0]
-    except KeyError:
-        fl = hdult['Flux']
-
-    to_dat = np.column_stack([wl, fl])
-    np.savetxt(f"{move_path}spectrum.ascii",
-               to_dat, fmt=['%.2f', '%.4e'])
-
-    os.system(f"python NGSF/run_ngsf.py /spectrum.ascii -z {params['z']} \
-            --z_range_begin {params['z_min']} --z_range_end {params['z_max']} \
-            --z_int {params['z_int']} -r {params['resolution']} \
-            --lower_lam {params['lower_lam']}  --upper_lam {params['upper_lam']} \
-            --mask_galaxy {params['mask_galaxy']} \
-            --mask_telluric {params['mask_telluric']} \
-            --epoch_high {params['epoch_high']} --epoch_low {params['epoch_low']} \
-            --Alam_high {params['alam_high']} --Alam_low {params['alam_low']} \
-            --Alam_interval {params['alam_interval']} --how_many_plots 0 -s ./tmp_save/")
-
-    df = pd.read_csv('./tmp_save/spectrum.csv')
-
-    df = df.replace([np.inf, -np.inf], np.nan)
-    df = df.astype(object).where(pd.notna(df), None)
-
-    shutil.move("./tmp_save/spectrum.csv", f"{params['output_dir']}/spectrum.csv")
-
-    return {"success": True, "data": {"file_path": f"{params['output_dir']}/spectrum.csv",
-                                     "table": df.to_dict(orient='records')[:10]}}
