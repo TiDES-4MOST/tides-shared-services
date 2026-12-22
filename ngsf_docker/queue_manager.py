@@ -157,7 +157,7 @@ class NGSFQueue:
     async def _process_job(self, job, path):
         try:
             result = await self.handler(
-                job[118;1:3u["job_id"],
+                job["job_id"],
                 job["params"],
             )
 
